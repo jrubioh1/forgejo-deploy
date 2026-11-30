@@ -87,7 +87,10 @@ Este documento detalla la arquitectura interna del sistema, explicando **qué ha
     El stack completo de contenedores se ejecuta en modo Rootless real, utilizando User Namespaces (`/etc/subuid` y `/etc/subgid`). Ni el daemon de Podman ni los contenedores poseen capacidades de root en el kernel del host Gentoo.
   - **Hardening en Contenedores:**
     Ambos servicios aplican `security_opt: ["no-new-privileges:true"]` (bloqueo de elevación SUID) y Forgejo aplica `cap_drop: ["ALL"]` (cero capacidades Linux).
-  - **`start_pre()`**: Comprueba si `SSH_TUNNEL_ENABLED=true` en `.env`. De ser así, invoca `scripts/tunnel-db.sh start` para asegurar que el túnel hacia la base de datos remota esté abierto antes de que Forgejo intente conectarse.
+  - **`start_pre()`**:
+    1. Asegura la existencia y permisos `0700` de `/run/user/<UID>`.
+    2. Comprueba la propiedad de los volúmenes persistentes `./data` y `./postgres`; si pertenecen a otro usuario o a `root`, aplica automáticamente `chown -R ${FORGEJO_USER}:${FORGEJO_USER}` para prevenir fallos de permisos al arrancar Rootless.
+    3. Comprueba si `SSH_TUNNEL_ENABLED=true` en `.env`. De ser así, invoca `scripts/tunnel-db.sh start` para asegurar que el túnel hacia la base de datos remota esté abierto antes de que Forgejo intente conectarse.
   - **`stop()` (Control de parada limpio)**:  
     Ejecuta `podman-compose down --timeout 30`. Esto envía primero una señal `SIGTERM` a los procesos internos. PostgreSQL reacciona realizando un volcado ordenado de buffers de memoria a disco (*checkpoint* limpio) y cerrando el WAL (Write-Ahead Log). Forgejo finaliza las peticiones HTTP y operaciones Git activas. Tras la parada de contenedores, si había un túnel SSH abierto, lo cierra limpiamente.
 * **¿Por qué se diseñó así?**  
@@ -126,14 +129,24 @@ Este documento detalla la arquitectura interna del sistema, explicando **qué ha
 
 ---
 
-### 2.5. `scripts/manage.sh` (Consola de Administración y Backup)
+### 2.5. `manage.py` y `manage.sh` (CLI Unificado de Operaciones y Mantenimiento)
 * **¿Qué hace?**  
-  Centraliza las operaciones del administrador: control de estado, inspección de logs, backups en caliente y creación de usuarios administradores.
+  Centraliza el 100% de las operaciones del administrador: ciclo de vida de los contenedores (`start`, `stop`, `restart`, `down`), inspección en tiempo real (`status`, `logs`), diagnósticos de entorno (`doctor`), gestión de configuración (`config`), copias de seguridad consistentes (`backup`), administración de credenciales (`create-admin`, `reset-admin-password`, `sync-db-password`), mantenimiento de volúmenes (`fix-permissions`, `prune`, `clean-images`) y desinstalación controlada (`uninstall`).
 * **¿Cómo lo hace a bajo nivel?**  
-  - `manage.sh backup`: Invoca `podman exec -i forgejo-db pg_dump` y comprime la salida con `gzip`. Simultáneamente empaqueta el directorio `data/` con `tar -czf`.
-  - `manage.sh create-admin`: Llama a la herramienta CLI interna de Forgejo dentro del contenedor (`forgejo admin user create --admin ...`) sin necesidad de entrar interactivamente por SSH al contenedor.
+  - **Redirección de Contexto Rootless (`get_execution_cmd`):**  
+    Detecta automáticamente si se ejecuta como `root` o como otro usuario. Si se detecta un `FORGEJO_SERVICE_USER` configurado y el comando corre como `root`, desescala dinámicamente mediante:
+    `runuser -u <FORGEJO_SERVICE_USER> -- env XDG_RUNTIME_DIR=/run/user/<UID> HOME=<HOME> ...`
+    Esto garantiza que Podman siempre interactúe con el almacenamiento de contenedores y los namespaces correctos del servicio.
+  - **Auto-Corrección Preventiva de Permisos:**  
+    Antes de cualquier operación que dependa del acceso a disco, verifica la propiedad de `./data` y `./postgres`. Si se ejecuta con privilegios de root, repara los permisos silenciosamente al UID/GID del usuario del servicio con `0700`.
+  - **Backups Consistentes:**  
+    Llama a `podman exec -i forgejo-db pg_dump` y comprime el volcado con gzip, mientras genera un snapshot empaquetado del directorio `./data` en `./backups/`.
+  - **Recuperación de Contraseñas:**  
+    Ejecuta el binario de Forgejo dentro del contenedor (`forgejo admin user change-password`) usando `shlex.quote` y llamadas seguras para evitar inyecciones.
 * **¿Por qué se diseñó así?**  
-  Evita que los administradores tengan que memorizar comandos complejos de Podman o acordarse de los nombres de los contenedores.
+  Elimina por completo la fricción de recordar la sintaxis de Podman en entornos Rootless con OpenRC y proporciona una interfaz CLI robusta, tipada y con códigos de salida semánticos.
+* **¿Para qué sirve?**  
+  Permite operar el stack de forma homogénea tanto manualmente desde la terminal como automáticamente desde cron o scripts de CI/CD.
 
 ---
 
@@ -163,3 +176,45 @@ Este documento detalla la arquitectura interna del sistema, explicando **qué ha
      A diferencia de un `git push` normal, `--mirror` clona de forma idéntica **todas las ramas remotas, ramas locales, tags, notas y referencias internas**. Ningún commit, autor o hash SHA se modifica.
   4. **Metadatos e Incidencias:** Si GitBucket está corriendo, consulta su API compatible `/api/v3/repos/{owner}/{repo}/issues` e inserta los issues y comentarios en Forgejo, preservando la fecha y autor original en el cuerpo.
   5. **Simulación (`--dry-run`):** Ejecuta todo el flujo en modo lectura, reportando exactamente qué se migraría sin escribir en Forgejo.
+
+---
+
+### 2.8. Persistencia y Sincronización Segura de Base de Datos (`sync-db-password`)
+* **¿Qué hace?**  
+  Evita y resuelve desincronizaciones entre la variable `POSTGRES_PASSWORD` del archivo `.env` y el cluster persistente en `./postgres`.
+* **¿Cómo lo hace a bajo nivel?**  
+  - **Detección Preventiva en `setup.py`:**  
+    Durante la configuración o re-ejecución del asistente, el instalador inspecciona si `./postgres/PG_VERSION` existe. Si detecta un cluster previo, omite la generación de una nueva clave aleatoria y reutiliza la contraseña existente en `.env` (o solicita confirmación para conservarla), evitando que Forgejo quede en bucle de reinicio (*crash loop*).
+  - **Reparación en Caliente con `sync-db-password`:**  
+    Si se produce una discrepancia (por ejemplo, si se cambió la clave en `.env` manualmente), el comando ejecuta `podman exec` en el contenedor `forgejo-db` ejecutando una sentencia SQL parametrizada:
+    `ALTER USER forgejo WITH PASSWORD '...';`
+    Alternativamente, permite reescribir `.env` con la clave anterior si esta era conocida.
+* **¿Por qué se diseñó así?**  
+  Las imágenes OCI oficiales de PostgreSQL ejecutan scripts de inicialización únicamente cuando el directorio de datos está completamente vacío. En arranques posteriores ignoran variables como `POSTGRES_PASSWORD`. Sin este mecanismo, cualquier cambio en `.env` rompería la conexión de Forgejo.
+
+---
+
+### 2.9. Modelo de Namespaces Podman Rootless y Transición de Contexto
+* **¿Qué hace?**  
+  Garantiza el confinamiento de seguridad de la pila mediante User Namespaces en Linux sin requerir privilegios de superusuario en tiempo de ejecución.
+* **¿Cómo lo hace a bajo nivel?**  
+  - **Asignación Subordinate UID/GID:**  
+    El usuario de servicio (`forgejo`) dispone de rangos en `/etc/subuid` y `/etc/subgid` (ej. `100000:65536`).
+  - **Mapeo `keep-id`:**  
+    En `compose.yaml`, se define `userns_mode: "keep-id:uid=1000,gid=1000"`. Esto mapea el UID del usuario en el host directamente al UID 1000 interno de Forgejo sin requerir root en el contenedor.
+  - **Almacenamiento Aislado:**  
+    Los contenedores residen exclusivamente en `~forgejo/.local/share/containers/storage`. Tanto `manage.py` como el servicio OpenRC utilizan `runuser` para cruzar la frontera de seguridad entre la sesión de administración y el namespace del servicio.
+
+---
+
+### 2.10. Protocolo de Seguridad en Desinstalación y Purga de Almacenamiento
+* **¿Qué hace?**  
+  Proporciona dos niveles estrictamente diferenciados de desinstalación: reversión de sistema no destructiva vs purga destructiva.
+* **¿Cómo lo hace a bajo nivel?**  
+  - **Nivel Estándar (`uninstall` / `--revert`):**  
+    Detiene contenedores, elimina `/etc/init.d/forgejo`, `/etc/conf.d/forgejo` y da la opción de eliminar el usuario del sistema. Los volúmenes `./data`, `./postgres` y `.env` quedan **garantizados e intactos**.
+  - **Nivel Purgado (`uninstall --purge` / `--revert --purge`):**  
+    Solicita una doble confirmación obligatoria. La primera es interactiva (`¿Deseas purgar permanentemente todos los datos? [s/N]`). Si el usuario acepta, se exige escribir exactamente la palabra clave en mayúsculas `ELIMINAR` (o `DELETE` en modo inglés). Solo tras coincidir exactamente la clave se procede a eliminar de forma recursiva los directorios de datos y archivos `.env`.
+* **¿Por qué se diseñó así?**  
+  Evita catástrofes de pérdida irreversible de datos por pulsaciones involuntarias de teclas o scripts automáticos no supervisados.
+

@@ -82,47 +82,68 @@ rc-service forgejo status_detail
 rc-update add forgejo default
 ```
 
-Alternativamente, puedes usar el CLI de administración:
+Alternativamente, puedes usar el CLI unificado de administración:
 
 ```bash
-./scripts/manage.sh start
-./scripts/manage.sh stop
-./scripts/manage.sh status
-./scripts/manage.sh logs server
+./manage.py start
+./manage.py stop
+./manage.py status
+./manage.py logs server
 ```
 
 ---
 
-## 5. Reversión y Desinstalación Limpia (`--revert`)
+## 5. Reversión, Desinstalación y Purga de Datos
 
-Si deseas revertir cualquier modificación realizada en el sistema (eliminar el servicio OpenRC, el usuario de sistema y las entradas de subuid/subgid):
+El sistema ofrece dos niveles de desinstalación:
+
+### 5.1. Desinstalación Segura Estándar (Conserva Datos)
+Si deseas eliminar el servicio del sistema manteniendo a salvo tus repositorios, bases de datos y configuraciones:
 
 ```bash
+./manage.py uninstall
+# O bien:
 ./setup.sh --revert
-# O mediante manage.sh:
-./scripts/manage.sh uninstall
 ```
 
-El proceso de reversión:
+El proceso estándar:
 1. Detiene ordenadamente los contenedores y el servicio `forgejo`.
 2. Elimina el servicio de los runlevels de OpenRC (`rc-update del forgejo default`).
-3. Borra los archivos `/etc/init.d/forgejo` y `/etc/conf.d/forgejo`.
+3. Borra los archivos de servicio `/etc/init.d/forgejo` y `/etc/conf.d/forgejo`.
 4. Permite opcionalmente purgar el usuario de sistema `forgejo` y sus entradas en `/etc/subuid` y `/etc/subgid`.
-5. **Preserva siempre tus datos:** Los repositorios en `./data`, base de datos en `./postgres` y `.env` NO se borran por seguridad.
+5. **Preserva siempre tus datos:** Los repositorios en `./data`, base de datos en `./postgres` y `.env` NO se borran por defecto.
+
+### 5.2. Purga Completa del Entorno (`--purge`)
+Si deseas realizar una limpieza absoluta y borrar todo para iniciar desde cero:
+
+```bash
+./manage.py uninstall --purge
+# O bien:
+./setup.py --revert --purge
+```
+
+> [!WARNING]
+> Este modo elimina de forma **irreversible** las carpetas `./data`, `./postgres` y los archivos `.env`. Para evitar accidentes, el sistema exige escribir exactamente la palabra de confirmación en mayúsculas: `ELIMINAR`.
 
 ---
 
-## 6. Primer Acceso y Creación de Administrador
+## 6. Primer Acceso, Creación y Recuperación de Administrador
 
 Una vez que el servicio esté corriendo:
 
 1. Crea el primer usuario administrador desde el terminal:
    ```bash
-   ./scripts/manage.sh create-admin
+   ./manage.py create-admin
    ```
    Introduce el usuario deseado (ej. `admin`), correo electrónico y contraseña.
 
-2. Abre el navegador web en `http://IP_SERVIDOR:3000/` o `https://git.tudominio.com/` e inicia sesión con las credenciales que acabas de crear.
+2. **Recuperación o Reseteo de Contraseña:**  
+   Si en el futuro olvidas las credenciales del administrador, puedes restablecerlas sin entrar a la web:
+   ```bash
+   ./manage.py reset-admin-password [usuario]
+   ```
+
+3. Abre el navegador web en `http://IP_SERVIDOR:3000/` o `https://git.tudominio.com/` e inicia sesión con las credenciales que acabas de crear.
 
 ---
 
@@ -136,19 +157,19 @@ crontab -e
 
 Añade una línea indicando la ruta absoluta donde clonaste el repositorio (ej. `/home/usuario/forgejo-deploy` o `/srv/forgejo-deploy`):
 ```cron
-0 3 * * * /ruta/absoluta/a/forgejo-deploy/scripts/manage.sh backup > /var/log/forgejo-backup.log 2>&1
+0 3 * * * /ruta/absoluta/a/forgejo-deploy/manage.py backup > /var/log/forgejo-backup.log 2>&1
 ```
 
 Los respaldos se almacenarán comprimidos en `./backups/` con fecha y hora.
 
 ---
 
-## 8. Actualizaciones de Versión en Caliente (`manage.sh upgrade`)
+## 8. Actualizaciones de Versión en Caliente (`manage.py upgrade`)
 
 Forgejo aplica automáticamente migraciones a la base de datos de PostgreSQL al arrancar con una versión más moderna (*forward-only auto-migrations*). Para actualizar sin riesgo de corrupción ni tiempo de inactividad innecesario:
 
 ```bash
-./scripts/manage.sh upgrade
+./manage.py upgrade
 ```
 
 El asistente realiza automáticamente:
@@ -178,3 +199,14 @@ El archivo principal de configuración de Forgejo se encuentra directamente en e
   ./manage.py config --edit    # Abre app.ini con el editor del sistema
   ```
 * Tras guardar los cambios, reinicia el servicio con `./manage.py restart`.
+
+---
+
+## 10. Diagnóstico y Resolución de Incidencias
+
+Para cualquier problema operacional o de infraestructura:
+* **Diagnóstico integral:** `./manage.py doctor`
+* **Sincronización de contraseña de BD:** `./manage.py sync-db-password`
+* **Consulta de logs en vivo:** `./manage.py logs`
+* **Guía exhaustiva:** Consulta [`docs/TROUBLESHOOTING.md`](TROUBLESHOOTING.md) para soluciones detalladas sobre conflictos de puertos, bucles de reinicio y permisos.
+

@@ -71,11 +71,20 @@ cd forgejo-deploy
 # Corregir permisos de volúmenes si cambias de usuario:
 ./manage.py fix-permissions
 
+# Sincronizar o corregir contraseñas desfasadas de la base de datos PostgreSQL:
+./manage.py sync-db-password
+
+# Restablecer contraseña de un administrador existente:
+./manage.py reset-admin-password [usuario]
+
 # Actualizar versión de Forgejo (detección en vivo + backup preventivo):
 ./manage.py upgrade
 
-# Desinstalar y revertir todas las modificaciones del sistema:
+# Desinstalar y revertir modificaciones del sistema (conserva datos):
 ./manage.py uninstall   # O: ./setup.sh --revert
+
+# Desinstalar purgando permanentemente volúmenes de datos y .env (con doble confirmación):
+./manage.py uninstall --purge
 ```
 
 ### Documentación en Español:
@@ -105,16 +114,66 @@ cd forgejo-deploy
 ./setup.sh
 
 # 2. Start service and create admin user:
-rc-service forgejo start
-./scripts/manage.sh create-admin
+./manage.py start       # Or: ./manage.sh start / rc-service forgejo start
+./manage.py create-admin
 
 # 3. Migrate data from GitBucket (optional):
 ./migrate.sh
 ```
 
+### Operations and Maintenance:
+```bash
+# Help and list of available CLI commands:
+./manage.py --help
+
+# Full system diagnostic (cgroups, container runtime, volume permissions):
+./manage.py doctor
+
+# Detailed container health and storage utilization:
+./manage.py status
+
+# Inspect configuration paths (.env and host app.ini) or edit app.ini:
+./manage.py config       # Add --show to print app.ini or --edit to modify
+
+# Stop and remove OCI containers (persistent data in ./data and ./postgres remains intact):
+./manage.py down
+
+# Prune stopped containers, layers, and dangling networks:
+./manage.py prune        # Add --all to prune unused images
+
+# Remove local Forgejo and PostgreSQL container images (~1.5 GB):
+./manage.py clean-images
+
+# Direct passthrough to Podman under the forgejo service user storage:
+./manage.py podman ps -a
+./manage.py podman system df
+
+# Install system-wide 'forgejo' command (/usr/local/bin/forgejo):
+./manage.py install-cli
+
+# Fix volume permissions and UID/GID mapping for rootless containers:
+./manage.py fix-permissions
+
+# Resynchronize or update PostgreSQL database passwords:
+./manage.py sync-db-password
+
+# Reset password for an existing administrator account:
+./manage.py reset-admin-password [username]
+
+# Upgrade Forgejo version (live detection + mandatory pre-backup):
+./manage.py upgrade
+
+# Uninstall and revert system modifications (preserves repositories and databases):
+./manage.py uninstall   # Or: ./setup.sh --revert
+
+# Uninstall and permanently purge all data volumes and .env (requires double confirmation):
+./manage.py uninstall --purge
+```
+
 ### English Documentation:
 - [Gentoo Production Deployment Guide](docs/en/DEPLOYMENT_GENTOO.md)
 - [GitBucket Migration Manual](docs/en/MIGRATION_GITBUCKET.md)
+- [Troubleshooting & Diagnostics](docs/en/TROUBLESHOOTING.md)
 
 ---
 
@@ -124,6 +183,8 @@ rc-service forgejo start
 forgejo-deploy/
 ├── .gitignore                    # Reglas de exclusión estrictas / Strict ignore rules
 ├── LICENSE                       # Licencia GNU General Public License v3.0 (GPLv3)
+├── manage.py                     # CLI unificado de operaciones / Unified operations CLI
+├── manage.sh                     # Enlace simbólico ejecutable / Executable launcher symlink
 ├── setup.py                      # Asistente de despliegue bilingüe / Bilingual deployment wizard
 ├── setup.sh                      # Wrapper ejecutable / Shell launcher for setup.py
 ├── migrate.py                    # Asistente de migración bilingüe / Bilingual migration assistant
@@ -132,7 +193,7 @@ forgejo-deploy/
 ├── .env.example                  # Plantilla de entorno / Environment template
 ├── README.md                     # Documentación bilingüe / Bilingual documentation
 ├── scripts/
-│   ├── manage.sh                 # CLI de operaciones / Operations CLI
+│   ├── manage.sh                 # Script de operaciones original / Operations script
 │   ├── upgrade.py                # Asistente de actualización en caliente / Hot upgrade assistant
 │   ├── forgejo_version.py        # Gestor de versiones y validador Rootless / Version manager & Rootless validator
 │   ├── migrate_gitbucket.py      # Motor de migración GitBucket / GitBucket migration engine
@@ -147,7 +208,8 @@ forgejo-deploy/
     ├── TROUBLESHOOTING.md        # Diagnóstico de incidencias (ES)
     └── en/
         ├── DEPLOYMENT_GENTOO.md  # Gentoo Deployment Guide (EN)
-        └── MIGRATION_GITBUCKET.md# GitBucket Migration Manual (EN)
+        ├── MIGRATION_GITBUCKET.md# GitBucket Migration Manual (EN)
+        └── TROUBLESHOOTING.md    # Troubleshooting & Diagnostics (EN)
 ```
 
 ---

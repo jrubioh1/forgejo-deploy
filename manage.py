@@ -131,9 +131,12 @@ def get_service_user() -> str:
 
 def get_execution_cmd(cmd: List[str]) -> List[str]:
     """Si el script se ejecuta como root pero el servicio pertenece a un usuario no privilegiado,
-    envuelve el comando con runuser para operar sobre su almacenamiento rootless de Podman."""
-    if os.geteuid() == 0:
-        svc_user = get_service_user()
+    envuelve el comando con runuser para operar sobre su almacenamiento rootless de Podman.
+    Si se ejecuta como usuario no root diferente al usuario del servicio, eleva con sudo."""
+    svc_user = get_service_user()
+    current_uid = os.geteuid()
+
+    if current_uid == 0:
         if svc_user != "root":
             try:
                 pw = pwd.getpwnam(svc_user)
@@ -149,6 +152,22 @@ def get_execution_cmd(cmd: List[str]) -> List[str]:
                 ] + cmd
             except (KeyError, OSError):
                 pass
+    else:
+        current_user = getpass.getuser()
+        if svc_user != current_user:
+            sudo = shutil.which("sudo")
+            if sudo:
+                try:
+                    pw = pwd.getpwnam(svc_user)
+                    runtime_dir = f"/run/user/{pw.pw_uid}"
+                    return [
+                        sudo, "-u", svc_user, "env",
+                        f"XDG_RUNTIME_DIR={runtime_dir}",
+                        f"HOME={pw.pw_dir}",
+                        f"USER={svc_user}",
+                    ] + cmd
+                except (KeyError, OSError):
+                    pass
     return cmd
 
 
@@ -209,12 +228,19 @@ def check_volume_permissions(auto_warn: bool = True) -> bool:
             continue
         try:
             st = d.stat()
-            if os.geteuid() != 0 and st.st_uid != target_uid:
+            if st.st_uid != target_uid:
                 issues.append(f"{d.name}/ (Dueño UID: {st.st_uid}, Requerido UID: {target_uid} [{svc_user}])")
         except OSError:
             issues.append(f"{d.name}/ (Permiso denegado)")
 
     if issues:
+        # Si se ejecuta como root, auto-corregir inmediatamente
+        if os.geteuid() == 0:
+            UI.info(f"Ajustando automáticamente permisos de volúmenes para el usuario de servicio '{svc_user}'...")
+            run_privileged(["chown", "-R", f"{svc_user}:{svc_user}", str(data_dir), str(pg_dir)])
+            run_privileged(["chmod", "0700", str(data_dir), str(pg_dir)])
+            return True
+
         if auto_warn:
             UI.err("¡Conflicto de permisos detectado en los volúmenes!")
             for issue in issues:
@@ -228,9 +254,9 @@ def check_volume_permissions(auto_warn: bool = True) -> bool:
 
 def cmd_fix_permissions(args: argparse.Namespace) -> None:
     """Ajusta la propiedad y permisos de ./data y ./postgres al usuario deseado."""
-    target_user = args.user or getpass.getuser()
+    target_user = args.user or get_service_user()
     UI.header("CORRECCIÓN DE PERMISOS DE VOLÚMENES PODMAN")
-    UI.info(f"Asignando propiedad de './data' y './postgres' al usuario: {UI.BOLD}{target_user}{UI.RESET}")
+    UI.info(f"Asignando propiedad de './data' y './postgres' al usuario de servicio: {UI.BOLD}{target_user}{UI.RESET}")
 
     # Verificar que el usuario exista
     try:
@@ -336,7 +362,22 @@ def cmd_start(args: argparse.Namespace) -> None:
     bind_ip = env.get("FORGEJO_BIND_IP", "0.0.0.0")
     test_ip = "127.0.0.1" if bind_ip in ("0.0.0.0", "127.0.0.1") else bind_ip
     test_url = f"http://{test_ip}:{http_port}/"
-    wait_for_http_ready(test_url, timeout=12)
+    is_ready = wait_for_http_ready(test_url, timeout=12)
+
+    if not is_ready:
+        chk = run_cmd(["podman", "ps", "-a", "--filter", "name=forgejo-app", "--format", "{{.Status}}"], check=False, capture=True)
+        status_line = chk.stdout.strip().lower()
+        if "restarting" in status_line or "up 1 second" in status_line or "up 2 second" in status_line:
+            UI.err("¡Atención! 'forgejo-app' se está reiniciando constantemente (posible crash loop).")
+            logs_chk = run_cmd(["podman", "logs", "--tail", "15", "forgejo-app"], check=False, capture=True)
+            log_tail = (logs_chk.stderr + logs_chk.stdout).strip()
+            if "password authentication failed" in log_tail.lower():
+                UI.err("Causa detectada: La contraseña en .env no coincide con la base de datos PostgreSQL.")
+                UI.info("Ejecuta: ./manage.py sync-db-password para corregirla automáticamente.")
+            elif log_tail:
+                UI.warn("Últimos registros de error de 'forgejo-app':")
+                for l in log_tail.splitlines()[-4:]:
+                    print(f"    {l}")
 
     # Mostrar estado detallado
     print("")
@@ -527,7 +568,15 @@ def cmd_backup(args: argparse.Namespace) -> None:
 
 def cmd_create_admin(args: argparse.Namespace) -> None:
     """Asistente interactivo para crear un usuario administrador de Forgejo."""
-    UI.header("CREACIÓN DE ADMINISTRADOR EN FORGEJO")
+    UI.header("CREACIÓN O ACTUALIZACIÓN DE ADMINISTRADOR EN FORGEJO")
+
+    # Verificar si el contenedor está corriendo
+    chk_proc = run_cmd(["podman", "ps", "--format", "{{.Names}}"], check=False, capture=True)
+    if "forgejo-app" not in chk_proc.stdout:
+        UI.err("El contenedor 'forgejo-app' no está en ejecución.")
+        UI.info("Asegúrate de iniciar el stack primero con: ./manage.py start")
+        sys.exit(1)
+
     username = input(" Nombre de usuario administrador [admin]: ").strip() or "admin"
     email = input(" Correo electrónico [admin@local.domain]: ").strip() or "admin@local.domain"
     password = getpass.getpass(" Contraseña para el administrador: ")
@@ -545,12 +594,106 @@ def cmd_create_admin(args: argparse.Namespace) -> None:
         "--password", password,
         "--admin",
     ]
-    try:
-        res = run_cmd(cmd, check=True, capture=True)
+    res = run_cmd(cmd, check=False, capture=True)
+    if res.returncode == 0:
         UI.ok(f"Administrador '{username}' creado exitosamente.")
-        print(f"  {res.stdout.strip()}")
-    except subprocess.CalledProcessError as e:
-        UI.err(f"No se pudo crear el usuario administrador: {e.stderr.strip() or e.stdout.strip()}")
+        if res.stdout.strip():
+            print(f"  {res.stdout.strip()}")
+        return
+
+    err_msg = (res.stderr + res.stdout).strip()
+    if "already exists" in err_msg.lower():
+        UI.warn(f"El usuario '{username}' ya existe en Forgejo.")
+        choice = input(f" ¿Deseas restablecer y cambiar la contraseña de '{username}'? [S/n]: ").strip().lower()
+        if choice in ("", "s", "y", "si", "yes"):
+            change_cmd = [
+                "podman", "exec", "-i", "forgejo-app",
+                "forgejo", "admin", "user", "change-password",
+                "--username", username,
+                "--password", password,
+            ]
+            ch_res = run_cmd(change_cmd, check=False, capture=True)
+            if ch_res.returncode == 0:
+                UI.ok(f"Contraseña de '{username}' actualizada exitosamente.")
+                if ch_res.stdout.strip():
+                    print(f"  {ch_res.stdout.strip()}")
+            else:
+                UI.err(f"No se pudo actualizar la contraseña: {(ch_res.stderr + ch_res.stdout).strip()}")
+                sys.exit(1)
+        else:
+            sys.exit(0)
+    else:
+        UI.err(f"No se pudo crear el usuario administrador: {err_msg}")
+        sys.exit(1)
+
+
+def cmd_reset_admin_password(args: argparse.Namespace) -> None:
+    """Restablece la contraseña de un usuario existente en Forgejo."""
+    UI.header("RESTABLECER CONTRASEÑA EN FORGEJO")
+
+    chk_proc = run_cmd(["podman", "ps", "--format", "{{.Names}}"], check=False, capture=True)
+    if "forgejo-app" not in chk_proc.stdout:
+        UI.err("El contenedor 'forgejo-app' no está en ejecución.")
+        UI.info("Asegúrate de iniciar el stack primero con: ./manage.py start")
+        sys.exit(1)
+
+    default_user = getattr(args, "username", None) or "admin"
+    username = input(f" Nombre de usuario [{default_user}]: ").strip() or default_user
+    password = getpass.getpass(f" Nueva contraseña para '{username}': ")
+
+    if not password:
+        UI.err("La contraseña no puede estar vacía.")
+        sys.exit(1)
+
+    UI.info(f"Actualizando contraseña para '{username}'...")
+    change_cmd = [
+        "podman", "exec", "-i", "forgejo-app",
+        "forgejo", "admin", "user", "change-password",
+        "--username", username,
+        "--password", password,
+    ]
+    res = run_cmd(change_cmd, check=False, capture=True)
+    if res.returncode == 0:
+        UI.ok(f"Contraseña de '{username}' restablecida exitosamente.")
+        if res.stdout.strip():
+            print(f"  {res.stdout.strip()}")
+    else:
+        UI.err(f"No se pudo restablecer la contraseña: {(res.stderr + res.stdout).strip()}")
+        sys.exit(1)
+
+
+def cmd_sync_db_password(args: argparse.Namespace) -> None:
+    """Sincroniza la contraseña de PostgreSQL en la BD con el valor de POSTGRES_PASSWORD en .env."""
+    UI.header("SINCRONIZACIÓN DE CONTRASEÑA DE BASE DE DATOS")
+    env = load_env()
+    if env.get("DB_MODE", "local") != "local":
+        UI.info("Modo DB_MODE remoto activo. Actualiza la contraseña en el servidor remoto.")
+        return
+
+    pg_user = env.get("POSTGRES_USER", "forgejo")
+    pg_pass = env.get("POSTGRES_PASSWORD")
+    if not pg_pass:
+        UI.err("No se encontró POSTGRES_PASSWORD en .env.")
+        sys.exit(1)
+
+    chk_proc = run_cmd(["podman", "ps", "--format", "{{.Names}}"], check=False, capture=True)
+    if "forgejo-db" not in chk_proc.stdout:
+        UI.info("Iniciando contenedor 'forgejo-db' para sincronizar...")
+        run_cmd(["podman-compose", "up", "-d", "db"], check=False)
+        time.sleep(2)
+
+    UI.info(f"Aplicando contraseña de .env al usuario '{pg_user}' dentro de PostgreSQL...")
+    alter_sql = f"ALTER USER {pg_user} WITH PASSWORD '{pg_pass}';"
+    sync_cmd = [
+        "podman", "exec", "-i", "-u", "postgres", "forgejo-db",
+        "psql", "-c", alter_sql,
+    ]
+    res = run_cmd(sync_cmd, check=False, capture=True)
+    if res.returncode == 0:
+        UI.ok("Contraseña de PostgreSQL sincronizada exitosamente con .env.")
+        UI.info("Ahora puedes reiniciar el servicio con: ./manage.py restart")
+    else:
+        UI.err(f"Error ejecutando psql: {(res.stderr + res.stdout).strip()}")
 
 
 def cmd_upgrade(args: argparse.Namespace) -> None:
@@ -742,6 +885,32 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     else:
         UI.err("Podman no responde adecuadamente a 'podman info'.")
 
+    # 7. Comprobar salud y autenticación en PostgreSQL (si es local)
+    if env.get("DB_MODE", "local") == "local":
+        ps_res = run_cmd(["podman", "ps", "--format", "{{.Names}}"], check=False, capture=True)
+        if "forgejo-db" in ps_res.stdout:
+            pg_user = env.get("POSTGRES_USER", "forgejo")
+            pg_db = env.get("POSTGRES_DB", "forgejo")
+            pg_pass = env.get("POSTGRES_PASSWORD", "")
+            auth_cmd = [
+                "podman", "exec", "-i",
+                "-e", f"PGPASSWORD={pg_pass}",
+                "forgejo-db",
+                "psql", "-U", pg_user, "-d", pg_db, "-c", "SELECT 1;",
+            ]
+            auth_chk = run_cmd(auth_cmd, check=False, capture=True)
+            if auth_chk.returncode == 0:
+                UI.ok("Autenticación con PostgreSQL exitosa (credenciales de .env coinciden).")
+            else:
+                err_text = (auth_chk.stderr + auth_chk.stdout).strip()
+                if "password authentication failed" in err_text.lower():
+                    UI.err("¡Desincronización de contraseña detectada! PostgreSQL rechazó la contraseña de .env.")
+                    UI.info("Para solucionarlo automáticamente ejecuta: ./manage.py sync-db-password")
+                else:
+                    UI.warn(f"Aviso en verificación de BD: {err_text}")
+        else:
+            UI.warn("El contenedor 'forgejo-db' no está en ejecución para validar la autenticación.")
+
     print("")
 
 
@@ -790,7 +959,10 @@ def cmd_uninstall(args: argparse.Namespace) -> None:
     """Desinstala el servicio OpenRC y revierte la configuración."""
     setup_py = BASE_DIR / "setup.py"
     if setup_py.exists():
-        subprocess.run([sys.executable, str(setup_py), "--revert"])
+        cmd = [sys.executable, str(setup_py), "--revert"]
+        if getattr(args, "purge", False):
+            cmd.append("--purge")
+        subprocess.run(cmd)
     else:
         UI.err(f"No se encontró setup.py en {setup_py}")
 
@@ -833,6 +1005,15 @@ def create_parser() -> argparse.ArgumentParser:
     # create-admin
     subparsers.add_parser("create-admin", help="Asistente interactivo para crear un usuario administrador de Forgejo")
 
+    # reset-admin-password / reset-password / change-password
+    p_reset = subparsers.add_parser("reset-admin-password", help="Restablece o cambia la contraseña de un usuario en Forgejo")
+    p_reset.add_argument("username", nargs="?", default="admin", help="Nombre del usuario (por defecto: admin)")
+    subparsers.add_parser("reset-password", help="Alias de reset-admin-password")
+    subparsers.add_parser("change-password", help="Alias de reset-admin-password")
+
+    # sync-db-password
+    subparsers.add_parser("sync-db-password", help="Sincroniza la contraseña de PostgreSQL en la BD con POSTGRES_PASSWORD de .env")
+
     # upgrade
     p_upg = subparsers.add_parser("upgrade", help="Asistente interactivo de actualización en caliente sin tiempo de inactividad")
     p_upg.add_argument("--check", action="store_true", help="Solo comprueba si existen nuevas versiones sin actualizar")
@@ -868,8 +1049,10 @@ def create_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("install-cli", help="Instala el comando global 'forgejo' en /usr/local/bin/forgejo")
 
     # uninstall / revert
-    subparsers.add_parser("uninstall", help="Desinstala el servicio OpenRC y revierte la configuración")
-    subparsers.add_parser("revert", help="Alias de uninstall")
+    p_uninst = subparsers.add_parser("uninstall", help="Desinstala el servicio OpenRC y revierte la configuración")
+    p_uninst.add_argument("--purge", "--purge-data", action="store_true", help="Solicita purgar y eliminar todos los datos (./data, ./postgres, .env) con doble confirmación")
+    p_rev = subparsers.add_parser("revert", help="Alias de uninstall")
+    p_rev.add_argument("--purge", "--purge-data", action="store_true", help="Solicita purgar y eliminar todos los datos (./data, ./postgres, .env) con doble confirmación")
 
     return parser
 
@@ -887,7 +1070,8 @@ def main() -> None:
     # Ej: forgejo admin user list
     known_commands = {
         "start", "stop", "down", "restart", "status", "logs", "backup",
-        "create-admin", "upgrade", "fix-permissions", "doctor", "config",
+        "create-admin", "reset-admin-password", "reset-password", "change-password",
+        "sync-db-password", "upgrade", "fix-permissions", "doctor", "config",
         "prune", "clean-images", "podman", "cli", "install-cli",
         "uninstall", "revert", "-h", "--help",
     }
@@ -917,6 +1101,10 @@ def main() -> None:
         "logs": cmd_logs,
         "backup": cmd_backup,
         "create-admin": cmd_create_admin,
+        "reset-admin-password": cmd_reset_admin_password,
+        "reset-password": cmd_reset_admin_password,
+        "change-password": cmd_reset_admin_password,
+        "sync-db-password": cmd_sync_db_password,
         "upgrade": cmd_upgrade,
         "fix-permissions": cmd_fix_permissions,
         "doctor": cmd_doctor,

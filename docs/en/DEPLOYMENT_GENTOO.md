@@ -82,47 +82,68 @@ rc-service forgejo status_detail
 rc-update add forgejo default
 ```
 
-Alternatively, you can manage the stack with the CLI:
+Alternatively, you can manage the stack with the unified CLI:
 
 ```bash
-./scripts/manage.sh start
-./scripts/manage.sh stop
-./scripts/manage.sh status
-./scripts/manage.sh logs server
+./manage.py start
+./manage.py stop
+./manage.py status
+./manage.py logs server
 ```
 
 ---
 
-## 5. Clean Reversal and Uninstallation (`--revert`)
+## 5. Clean Reversal, Uninstallation, and Data Purge
 
-If you wish to cleanly revert all system modifications (remove OpenRC service, delete system user, and purge subuid/subgid entries):
+The system provides two distinct uninstallation modes:
+
+### 5.1. Standard Safe Uninstallation (Preserves Data)
+If you wish to remove system services and accounts while keeping all repositories, databases, and configuration safe:
 
 ```bash
+./manage.py uninstall
+# Or:
 ./setup.sh --revert
-# Or using manage.sh:
-./scripts/manage.sh uninstall
 ```
 
-The rollback process:
+The standard rollback process:
 1. Gracefully stops running containers and the `forgejo` service.
 2. Removes the service from OpenRC runlevels (`rc-update del forgejo default`).
 3. Deletes `/etc/init.d/forgejo` and `/etc/conf.d/forgejo`.
 4. Optionally purges the `forgejo` system user and its `/etc/subuid` and `/etc/subgid` entries.
-5. **Data Protection:** Repository data in `./data`, database in `./postgres`, and `.env` are NEVER automatically deleted for safety.
+5. **Data Protection:** Repository data in `./data`, database in `./postgres`, and `.env` are NEVER deleted by default.
+
+### 5.2. Complete Environment Purge (`--purge`)
+If you want to perform a full reset and erase everything to start from scratch:
+
+```bash
+./manage.py uninstall --purge
+# Or:
+./setup.py --revert --purge
+```
+
+> [!WARNING]
+> This mode permanently and irreversibly deletes the `./data`, `./postgres`, and `.env` files. To prevent accidents, the wizard requires explicitly typing the confirmation keyword in uppercase: `DELETE` (or `ELIMINAR`).
 
 ---
 
-## 6. First Access & Admin Creation
+## 6. First Access, Admin Creation & Password Recovery
 
 Once the service is running:
 
 1. Create the first admin user from the terminal:
    ```bash
-   ./scripts/manage.sh create-admin
+   ./manage.py create-admin
    ```
    Enter the desired username, email, and password.
 
-2. Open your browser at `http://SERVER_IP:3000/` or `https://git.yourdomain.com/` and log in.
+2. **Password Recovery & Reset:**  
+   If you ever lose or forget the administrator password:
+   ```bash
+   ./manage.py reset-admin-password [username]
+   ```
+
+3. Open your browser at `http://SERVER_IP:3000/` or `https://git.yourdomain.com/` and log in.
 
 ---
 
@@ -137,12 +158,12 @@ See the full migration guide at [`docs/en/MIGRATION_GITBUCKET.md`](MIGRATION_GIT
 
 ---
 
-## 8. Hot Zero-Downtime Upgrades (`manage.sh upgrade`)
+## 8. Hot Zero-Downtime Upgrades (`manage.py upgrade`)
 
 Forgejo automatically performs forward-only PostgreSQL schema migrations upon startup. To upgrade safely without risking database corruption or unexpected downtime:
 
 ```bash
-./scripts/manage.sh upgrade
+./manage.py upgrade
 # Or: python3 scripts/upgrade.py --en
 ```
 
@@ -152,3 +173,30 @@ The upgrade assistant automatically executes:
 3. **Mandatory Backup:** Runs an automated snapshot into `./backups/` before touching any configuration. If backup fails, upgrade is aborted.
 4. **Pre-Pull Image:** Downloads the new OCI image via `podman pull` with zero downtime while the current service continues running.
 5. **Recreation & Schema Migration:** Atomically updates `FORGEJO_VERSION` in `.env` (preserving `.env.bak`), runs `podman-compose up -d`, and checks health status.
+
+---
+
+## 9. Advanced Configuration & `app.ini` File
+
+The core Forgejo configuration file is stored directly on the host filesystem:
+```bash
+./data/custom/conf/app.ini
+```
+
+You can view paths, inspect, or edit `app.ini` with:
+```bash
+./manage.py config           # Show file paths and effective environment variables
+./manage.py config --show    # Display app.ini in terminal
+./manage.py config --edit    # Open app.ini in your system editor
+```
+After making changes, apply them with `./manage.py restart`.
+
+---
+
+## 10. Troubleshooting & System Diagnostics
+
+For any operational issues:
+* **System Diagnostic:** `./manage.py doctor`
+* **Database Password Resynchronization:** `./manage.py sync-db-password`
+* **Real-time Logs:** `./manage.py logs`
+* **Troubleshooting Manual:** See the comprehensive [`docs/en/TROUBLESHOOTING.md`](TROUBLESHOOTING.md) guide.

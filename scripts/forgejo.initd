@@ -107,7 +107,18 @@ start_pre() {
             fi
         fi
 
-        # 5. Limpiar contenedores con error de red previo en el usuario ejecutor
+        # 5. Asegurar permisos de volúmenes para el usuario ejecutor
+        for vol_dir in "${FORGEJO_DIR}/data" "${FORGEJO_DIR}/postgres"; do
+            if [ -d "${vol_dir}" ]; then
+                if ! runuser -u "${FORGEJO_USER}" -- test -w "${vol_dir}" 2>/dev/null; then
+                    ewarn "Ajustando permisos de ${vol_dir} para el usuario '${FORGEJO_USER}'..."
+                    chown -R "${FORGEJO_USER}:${FORGEJO_USER}" "${vol_dir}" 2>/dev/null || true
+                    chmod 0700 "${vol_dir}" 2>/dev/null || true
+                fi
+            fi
+        done
+
+        # 6. Limpiar contenedores con error de red previo en el usuario ejecutor
         _exec_cmd "podman rm -f forgejo-app forgejo-db 2>/dev/null || true"
     fi
 

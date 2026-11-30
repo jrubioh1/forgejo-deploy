@@ -52,6 +52,14 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "env_exists": "Ya existe un archivo .env en: {path}",
         "env_overwrite": "¿Deseas reconfigurar y sobrescribir el archivo .env existente? [s/N]",
         "env_kept": "Configuración existente conservada sin modificaciones.",
+        "db_existing_detected": "Se ha detectado una base de datos PostgreSQL existente en ./postgres.",
+        "db_pass_keep": "Conservar contraseña existente (Recomendado para no romper la base de datos)",
+        "db_pass_regen": "Generar una contraseña nueva (Requerirá limpiar los datos o sincronizar PostgreSQL)",
+        "prompt_db_pass_choice": "Selecciona opción de contraseña [1/2]",
+        "db_pass_kept_ok": "Contraseña existente de PostgreSQL conservada.",
+        "db_pass_regen_warn": "AVISO: Cambiar la contraseña en una BD existente provocará errores de autenticación a menos que limpies los datos.",
+        "prompt_clean_db": "¿Deseas vaciar ./postgres para que la base de datos se inicialice limpia con la nueva contraseña? [s/N]",
+        "db_cleaned_ok": "Directorio ./postgres limpiado. Se inicializará una base de datos nueva con la nueva contraseña.",
         "step_web_title": "Red, Puertos y Acceso Web de Forgejo",
         "step_web_opt1": "Acceso Directo por Puerto (Escucha en 0.0.0.0, sin intermediarios)",
         "step_web_opt2": "Subdominio con Apache Reverse Proxy (Escucha en 127.0.0.1, Apache gestiona dominio y SSL)",
@@ -159,6 +167,16 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "revert_user_prompt": "¿Deseas eliminar el usuario de sistema '{user}' y purgar sus entradas en subuid/subgid? [s/N]",
         "revert_user_del": "Eliminando usuario '{user}' y limpiando /etc/subuid y /etc/subgid...",
         "revert_data_notice": "AVISO: Los repositorios en ./data, base de datos en ./postgres y .env se han CONSERVADO por seguridad.",
+        "revert_data_title": "Gestión de Datos y Almacenamiento Local",
+        "revert_data_keep_opt": "Conservar repositorios, base de datos y archivo .env [Recomendado por defecto]",
+        "revert_data_purge_opt": "Purgar y ELIMINAR permanentemente repositorios, base de datos y .env",
+        "prompt_revert_data_choice": "Selecciona opción para los datos [1/2]",
+        "revert_purge_danger": "¡PELIGRO! Esta acción eliminará permanentemente todos tus repositorios, la base de datos de PostgreSQL y la configuración.",
+        "revert_purge_confirm": "¿Estás COMPLETAMENTE seguro de que deseas destruir ./data, ./postgres y .env? [s/N]",
+        "revert_purge_confirm_word": "ELIMINAR",
+        "revert_purging_data": "Eliminando ./data, ./postgres y .env...",
+        "revert_purge_done": "Datos y configuraciones purgados exitosamente. El directorio ha quedado limpio.",
+        "revert_purge_cancelled": "Cancelado o palabra no coincidente. Los datos se han CONSERVADO intactos.",
         "revert_done": "Reversión completada con éxito. El sistema ha vuelto a su estado previo.",
         "revert_cancelled": "Operación de reversión cancelada por el usuario.",
     },
@@ -178,6 +196,14 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "env_exists": "A .env file already exists at: {path}",
         "env_overwrite": "Do you want to reconfigure and overwrite the existing .env file? [y/N]",
         "env_kept": "Existing configuration preserved without changes.",
+        "db_existing_detected": "An existing PostgreSQL database was detected in ./postgres.",
+        "db_pass_keep": "Keep existing password (Recommended to prevent database authentication failure)",
+        "db_pass_regen": "Generate a new password (Requires wiping data or synchronizing PostgreSQL)",
+        "prompt_db_pass_choice": "Select password option [1/2]",
+        "db_pass_kept_ok": "Existing PostgreSQL password preserved.",
+        "db_pass_regen_warn": "WARNING: Changing the password on an existing DB will cause authentication failure unless data is wiped.",
+        "prompt_clean_db": "Do you want to wipe ./postgres so the database initializes cleanly with the new password? [y/N]",
+        "db_cleaned_ok": "Directory ./postgres wiped. A fresh database will initialize with the new password.",
         "step_web_title": "Forgejo Network, Ports & Web Access",
         "step_web_opt1": "Direct Port Access (Listening on 0.0.0.0, standalone)",
         "step_web_opt2": "Subdomain with Apache Reverse Proxy (Listening on 127.0.0.1, Apache handles domain & SSL)",
@@ -285,6 +311,16 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "revert_user_prompt": "Do you want to delete system user '{user}' and purge its subuid/subgid entries? [y/N]",
         "revert_user_del": "Deleting user '{user}' and cleaning /etc/subuid and /etc/subgid...",
         "revert_data_notice": "NOTICE: Repositories in ./data, database in ./postgres and .env have been PRESERVED for safety.",
+        "revert_data_title": "Local Data & Storage Management",
+        "revert_data_keep_opt": "Preserve repositories, database, and .env file [Recommended default]",
+        "revert_data_purge_opt": "Purge and permanently DELETE repositories, database, and .env",
+        "prompt_revert_data_choice": "Select data option [1/2]",
+        "revert_purge_danger": "DANGER! This action will permanently delete all your repositories, PostgreSQL database, and configuration.",
+        "revert_purge_confirm": "Are you COMPLETELY sure you want to destroy ./data, ./postgres, and .env? [y/N]",
+        "revert_purge_confirm_word": "DELETE",
+        "revert_purging_data": "Deleting ./data, ./postgres, and .env...",
+        "revert_purge_done": "Data and configurations successfully purged. Project directory is now clean.",
+        "revert_purge_cancelled": "Cancelled or word mismatch. Data has been PRESERVED intact.",
         "revert_done": "Reversal completed successfully. The system has returned to its previous state.",
         "revert_cancelled": "Reversal operation cancelled by user.",
     },
@@ -603,7 +639,43 @@ def configure_web_access() -> Tuple[str, int, str, int, str, str, str]:
     return bind_ip, http_port, ssh_bind_ip, ssh_port, domain, root_url, mode_str
 
 
-def configure_database() -> Tuple[str, str, str, str, str, str, str, int, bool, str, str, str, str]:
+def load_existing_env(base_dir: Path) -> Dict[str, str]:
+    """Carga variables desde el archivo .env existente si está disponible."""
+    env_file = base_dir / ".env"
+    env_vars: Dict[str, str] = {}
+    if not env_file.exists():
+        return env_vars
+    try:
+        content = env_file.read_text(encoding="utf-8")
+        for line in content.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env_vars[k.strip()] = v.strip().strip("'\"")
+    except OSError:
+        pass
+    return env_vars
+
+
+def has_existing_database(base_dir: Path) -> bool:
+    """Detecta si existe una base de datos PostgreSQL previamente inicializada."""
+    pg_dir = base_dir / "postgres"
+    if not pg_dir.exists():
+        return False
+    indicators = [
+        pg_dir / "pgdata" / "PG_VERSION",
+        pg_dir / "PG_VERSION",
+        pg_dir / "18" / "docker" / "PG_VERSION",
+    ]
+    return any(p.exists() for p in indicators)
+
+
+def configure_database(
+    existing_env: Optional[Dict[str, str]] = None,
+    has_existing_db: bool = False,
+    base_dir: Optional[Path] = None,
+) -> Tuple[str, str, str, str, str, str, str, int, bool, str, str, str, str]:
     """Configura la conexión a base de datos y puertos de enlace para PostgreSQL."""
     UI.section(UI.t("step_db_title"), "2/3")
     print(f" {UI.CYAN}1){UI.RESET} {UI.BOLD}{UI.t('step_db_opt1')}{UI.RESET}")
@@ -613,6 +685,7 @@ def configure_database() -> Tuple[str, str, str, str, str, str, str, int, bool, 
 
     choice = UI.prompt(UI.t("prompt_db_choice"), default="1")
     random_password = secrets.token_hex(20)
+    existing_pass = (existing_env or {}).get("POSTGRES_PASSWORD", "")
 
     if choice == "2":
         db_mode = "remote"
@@ -620,9 +693,10 @@ def configure_database() -> Tuple[str, str, str, str, str, str, str, int, bool, 
         db_host = "host.containers.internal:5432"
         pg_bind_ip = "127.0.0.1"
         pg_port = 5432
-        db_name = UI.prompt(UI.t("prompt_db_name"), default="forgejo")
-        db_user = UI.prompt(UI.t("prompt_db_user"), default="forgejo")
-        db_pass = UI.prompt_password(UI.t("prompt_db_pass"), default=random_password)
+        db_name = UI.prompt(UI.t("prompt_db_name"), default=(existing_env or {}).get("POSTGRES_DB", "forgejo"))
+        db_user = UI.prompt(UI.t("prompt_db_user"), default=(existing_env or {}).get("POSTGRES_USER", "forgejo"))
+        default_pass = existing_pass if existing_pass else random_password
+        db_pass = UI.prompt_password(UI.t("prompt_db_pass"), default=default_pass)
         ssh_tunnel_enabled = False
         ssh_user = "root"
         ssh_host = "servidor-remoto"
@@ -632,12 +706,14 @@ def configure_database() -> Tuple[str, str, str, str, str, str, str, int, bool, 
     elif choice == "3":
         db_mode = "remote"
         profiles = ""
-        db_host = UI.prompt(UI.t("prompt_db_host"), default="192.168.1.50:5432")
+        default_host = (existing_env or {}).get("FORGEJO_DB_HOST", "192.168.1.50:5432")
+        db_host = UI.prompt(UI.t("prompt_db_host"), default=default_host)
         pg_bind_ip = "127.0.0.1"
         pg_port = 5432
-        db_name = UI.prompt(UI.t("prompt_db_name"), default="forgejo")
-        db_user = UI.prompt(UI.t("prompt_db_user"), default="forgejo")
-        db_pass = UI.prompt_password(UI.t("prompt_db_pass"), default=random_password)
+        db_name = UI.prompt(UI.t("prompt_db_name"), default=(existing_env or {}).get("POSTGRES_DB", "forgejo"))
+        db_user = UI.prompt(UI.t("prompt_db_user"), default=(existing_env or {}).get("POSTGRES_USER", "forgejo"))
+        default_pass = existing_pass if existing_pass else random_password
+        db_pass = UI.prompt_password(UI.t("prompt_db_pass"), default=default_pass)
 
         create_tunnel = UI.prompt(UI.t("prompt_tunnel_create"), default="N").lower()
         if create_tunnel.startswith("s") or create_tunnel.startswith("y"):
@@ -671,11 +747,39 @@ def configure_database() -> Tuple[str, str, str, str, str, str, str, int, bool, 
         )
 
         # Permitir elegir el puerto y bind IP de PostgreSQL en el host
-        pg_port = _prompt_port(UI.t("prompt_pg_port"), default=5432)
-        pg_bind_ip = UI.prompt(UI.t("prompt_pg_bind"), default="127.0.0.1")
-        db_name = UI.prompt(UI.t("prompt_db_name"), default="forgejo")
-        db_user = UI.prompt(UI.t("prompt_db_user"), default="forgejo")
-        db_pass = random_password
+        default_pg_port = int((existing_env or {}).get("POSTGRES_PORT", "5432"))
+        pg_port = _prompt_port(UI.t("prompt_pg_port"), default=default_pg_port)
+        default_pg_bind = (existing_env or {}).get("POSTGRES_BIND_IP", "127.0.0.1")
+        pg_bind_ip = UI.prompt(UI.t("prompt_pg_bind"), default=default_pg_bind)
+        default_db_name = (existing_env or {}).get("POSTGRES_DB", "forgejo")
+        db_name = UI.prompt(UI.t("prompt_db_name"), default=default_db_name)
+        default_db_user = (existing_env or {}).get("POSTGRES_USER", "forgejo")
+        db_user = UI.prompt(UI.t("prompt_db_user"), default=default_db_user)
+
+        # Manejo consistente de contraseñas si hay base de datos previa
+        if has_existing_db and existing_pass:
+            UI.info(UI.t("db_existing_detected"))
+            print(f" {UI.CYAN}1){UI.RESET} {UI.BOLD}{UI.t('db_pass_keep')}{UI.RESET}")
+            print(f" {UI.CYAN}2){UI.RESET} {UI.BOLD}{UI.t('db_pass_regen')}{UI.RESET}")
+            pass_choice = UI.prompt(UI.t("prompt_db_pass_choice"), default="1")
+            if pass_choice == "2":
+                db_pass = random_password
+                UI.warn(UI.t("db_pass_regen_warn"))
+                clean_choice = UI.prompt(UI.t("prompt_clean_db"), default="N").lower()
+                if clean_choice.startswith("s") or clean_choice.startswith("y"):
+                    pg_data = (base_dir or Path(".")).resolve() / "postgres"
+                    try:
+                        shutil.rmtree(pg_data)
+                        pg_data.mkdir(parents=True, exist_ok=True)
+                        UI.ok(UI.t("db_cleaned_ok"))
+                    except OSError as e:
+                        UI.warn(f"No se pudo limpiar {pg_data}: {e}")
+            else:
+                db_pass = existing_pass
+                UI.ok(UI.t("db_pass_kept_ok"))
+        else:
+            db_pass = existing_pass if existing_pass else random_password
+
         ssh_tunnel_enabled = False
         ssh_user = "root"
         ssh_host = "servidor-remoto"
@@ -821,7 +925,7 @@ FORGEJO_USER="{selected_user}"
     return selected_user
 
 
-def revert_installation(base_dir: Path) -> None:
+def revert_installation(base_dir: Path, purge_data: bool = False) -> None:
     """Desinstala limpiamente el servicio OpenRC y revierte usuarios/configuraciones."""
     UI.banner(UI.t("revert_banner"))
 
@@ -836,14 +940,16 @@ def revert_installation(base_dir: Path) -> None:
     if conf_file.exists():
         try:
             for line in conf_file.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
                 if line.startswith("FORGEJO_USER="):
                     target_user = line.split("=", 1)[1].strip('"\'; ')
         except Exception:
             pass
 
-    # 2. Detener servicio
+    # 2. Detener servicio OpenRC y limpiar contenedores
     UI.info(UI.t("revert_stopping"))
     _run_privileged(["rc-service", "forgejo", "stop"])
+    _run_privileged(["podman", "rm", "-f", "forgejo-app", "forgejo-db"])
 
     # 3. Eliminar de niveles de arranque
     UI.info(UI.t("revert_runlevel"))
@@ -867,9 +973,52 @@ def revert_installation(base_dir: Path) -> None:
             _run_privileged(["sed", "-i", f"/^{target_user}:/d", "/etc/subuid"])
             _run_privileged(["sed", "-i", f"/^{target_user}:/d", "/etc/subgid"])
 
-    # 6. Aviso sobre datos
+    # 6. Gestión de datos locales (data/, postgres/, .env) con Doble Confirmación
+    wants_purge = purge_data
+    if not wants_purge:
+        UI.section(UI.t("revert_data_title"), "Datos")
+        print(f" {UI.CYAN}1){UI.RESET} {UI.BOLD}{UI.t('revert_data_keep_opt')}{UI.RESET}")
+        print(f" {UI.CYAN}2){UI.RESET} {UI.BOLD}{UI.t('revert_data_purge_opt')}{UI.RESET}")
+        UI.end_section()
+        data_choice = UI.prompt(UI.t("prompt_revert_data_choice"), default="1")
+        wants_purge = (data_choice == "2")
+
+    if wants_purge:
+        # Primera confirmación de seguridad
+        UI.warn(UI.t("revert_purge_danger"))
+        confirm_purge = UI.prompt(UI.t("revert_purge_confirm"), default="N").lower()
+        if confirm_purge in ("s", "y", "si", "yes"):
+            # Segunda confirmación estricta con palabra clave
+            expected_word = UI.t("revert_purge_confirm_word")
+            print(f"\n {UI.BOLD}{UI.RED}⚠️  DOBLE CONFIRMACIÓN REQUERIDA:{UI.RESET}")
+            print(f" {UI.DIM}Para confirmar la eliminación total e irreversible de datos y configuraciones,{UI.RESET}")
+            try:
+                typed_word = input(f" {UI.BOLD}{UI.RED}escribe exactamente '{expected_word}':{UI.RESET} ").strip()
+            except (EOFError, KeyboardInterrupt):
+                typed_word = ""
+
+            if typed_word == expected_word:
+                UI.info(UI.t("revert_purging_data"))
+                targets = [
+                    base_dir / "data",
+                    base_dir / "postgres",
+                    base_dir / ".env",
+                    base_dir / ".forgejo.confd.tmp",
+                ]
+                for item in targets:
+                    if item.exists():
+                        _run_privileged(["rm", "-rf", str(item)])
+                UI.ok(UI.t("revert_purge_done"))
+            else:
+                UI.info(UI.t("revert_purge_cancelled"))
+                UI.warn(UI.t("revert_data_notice"))
+        else:
+            UI.info(UI.t("revert_purge_cancelled"))
+            UI.warn(UI.t("revert_data_notice"))
+    else:
+        UI.warn(UI.t("revert_data_notice"))
+
     UI.ok(UI.t("revert_done"))
-    UI.warn(UI.t("revert_data_notice"))
 
 
 def main() -> None:
@@ -885,6 +1034,7 @@ Opciones / Options:
   -h, --help       Muestra esta ayuda y sale / Show this help and exit
   --revert         Desinstala el servicio OpenRC y revierte el sistema / Revert OpenRC service
   --uninstall      Alias de --revert / Alias for --revert
+  --purge          Solicita purgar y eliminar todos los datos y .env / Purge all data and .env
 """)
         sys.exit(0)
 
@@ -894,8 +1044,9 @@ Opciones / Options:
     UI.lang = select_language()
 
     # Si se invoca con --revert o --uninstall, derivar a la rutina de desinstalación
+    purge_requested = any(arg in ("--purge", "--purge-data") for arg in sys.argv[1:])
     if any(arg in ("--revert", "--uninstall") for arg in sys.argv[1:]):
-        revert_installation(base_dir)
+        revert_installation(base_dir, purge_data=purge_requested)
         sys.exit(0)
 
     UI.banner(
@@ -918,6 +1069,9 @@ Opciones / Options:
     service_user, service_uid, service_gid = configure_service_user(base_dir, caller_user, uid, gid)
 
     env_path = base_dir / ".env"
+    existing_env = load_existing_env(base_dir)
+    has_existing_db = has_existing_database(base_dir)
+
     if env_path.exists():
         UI.warn(UI.t("env_exists", path=env_path))
         overwrite = UI.prompt(UI.t("env_overwrite"), default="N").lower()
@@ -950,7 +1104,7 @@ Opciones / Options:
         ssh_host,
         ssh_key,
         db_desc,
-    ) = configure_database()
+    ) = configure_database(existing_env, has_existing_db, base_dir)
 
     forgejo_ver, ver_desc = configure_forgejo_version()
 
