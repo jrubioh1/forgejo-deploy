@@ -121,7 +121,7 @@ Este manual aborda los problemas más comunes al operar **Forgejo** con **Postgr
 ## 4. Gestión y Recuperación de Usuarios Administradores
 
 ### 4.1. Olvido de contraseña de la cuenta administradora
-* **Síntoma:** No puedes acceder a la interfaz web de Forgejo con la cuenta `admin`.
+* **Síntoma:** No puedes acceder a la interfaz web de Forgejo con tu cuenta administradora (ej. `administrator`).
 * **Solución:**  
   Restablece la contraseña directamente desde el host sin necesidad de acceder a la web:
   ```bash
@@ -130,6 +130,14 @@ Este manual aborda los problemas más comunes al operar **Forgejo** con **Postgr
   ./manage.py reset-admin-password administrador
   ```
   Introduce la nueva contraseña de forma segura. El cambio surtirá efecto de forma inmediata.
+
+### 4.2. Error: `CreateUser: name is reserved [name: admin]` al registrar administrador
+* **Síntoma:**  
+  Al intentar crear el usuario `admin`, Forgejo devuelve `Command error: CreateUser: name is reserved [name: admin]`.
+* **Causa:**  
+  En Forgejo y Gitea, la palabra `admin` es una palabra reservada nativa (`setting.ReservedUsernames`) porque colisiona directamente con la ruta web `/admin` (panel de administración global). Forgejo no permite registrar cuentas con nombres reservados (`admin`, `api`, `explore`, etc.).
+* **Solución:**  
+  Utiliza un nombre alternativo como `administrator`, `forgejo-admin` o tu nombre de usuario. `./manage.py create-admin` previene este error y utiliza `administrator` como valor predeterminado seguro.
 
 ---
 

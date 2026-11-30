@@ -13,6 +13,7 @@ import argparse
 import getpass
 import os
 import pwd
+import re
 import shutil
 import subprocess
 import sys
@@ -566,6 +567,16 @@ def cmd_backup(args: argparse.Namespace) -> None:
         print(f"  • {f.name} ({size_mb:.2f} MB)")
 
 
+FORGEJO_RESERVED_USERNAMES = {
+    "admin", "api", "assets", "attachments", "avatars", "captcha",
+    "commits", "debug", "error", "explore", "ghost", "help", "install",
+    "issues", "less", "login", "manifest.json", "metrics", "milestones",
+    "new", "notifications", "org", "pulls", "raw", "repo", "repo-avatars",
+    "robots.txt", "search", "serviceworker.js", "ssh", "stars",
+    "swagger.v1.json", "user", "v2", "vendor"
+}
+
+
 def cmd_create_admin(args: argparse.Namespace) -> None:
     """Asistente interactivo para crear un usuario administrador de Forgejo."""
     UI.header("CREACIÓN O ACTUALIZACIÓN DE ADMINISTRADOR EN FORGEJO")
@@ -577,13 +588,39 @@ def cmd_create_admin(args: argparse.Namespace) -> None:
         UI.info("Asegúrate de iniciar el stack primero con: ./manage.py start")
         sys.exit(1)
 
-    username = input(" Nombre de usuario administrador [admin]: ").strip() or "admin"
-    email = input(" Correo electrónico [admin@local.domain]: ").strip() or "admin@local.domain"
-    password = getpass.getpass(" Contraseña para el administrador: ")
+    while True:
+        username = input(" Nombre de usuario administrador [administrator]: ").strip() or "administrator"
+        if not re.match(r"^[a-zA-Z0-9._-]+$", username):
+            UI.err("El nombre de usuario solo puede contener letras, números, puntos, guiones y guiones bajos.")
+            continue
+        if username.lower() in FORGEJO_RESERVED_USERNAMES:
+            UI.err(f"El nombre '{username}' está reservado por el sistema de Forgejo (colisiona con la ruta /{username.lower()}).")
+            UI.info("Elige un nombre válido como 'administrator', 'forgejo-admin' o tu propio usuario.")
+            continue
+        break
 
-    if not password:
-        UI.err("La contraseña no puede estar vacía.")
-        sys.exit(1)
+    while True:
+        email = input(f" Correo electrónico [{username}@local.domain]: ").strip() or f"{username}@local.domain"
+        if "@" not in email or "." not in email.split("@")[-1]:
+            UI.err("Formato de correo electrónico inválido. Introduce un email válido (ej. usuario@dominio.com).")
+            continue
+        break
+
+    while True:
+        password = getpass.getpass(" Contraseña para el administrador: ")
+        if not password:
+            UI.err("La contraseña no puede estar vacía.")
+            continue
+        if len(password) < 8:
+            UI.warn("La contraseña tiene menos de 8 caracteres.")
+            confirm_short = input(" ¿Deseas usar esta contraseña corta de todas formas? [s/N]: ").strip().lower()
+            if confirm_short not in ("s", "si", "y", "yes"):
+                continue
+        password_confirm = getpass.getpass(" Confirma la contraseña: ")
+        if password != password_confirm:
+            UI.err("Las contraseñas no coinciden. Inténtalo de nuevo.")
+            continue
+        break
 
     UI.info("Registrando usuario en el contenedor de Forgejo...")
     cmd = [
@@ -622,6 +659,10 @@ def cmd_create_admin(args: argparse.Namespace) -> None:
                 sys.exit(1)
         else:
             sys.exit(0)
+    elif "name is reserved" in err_msg.lower():
+        UI.err(f"Forgejo rechazó el nombre '{username}' por estar reservado en sus rutas internas.")
+        UI.info("Ejecuta de nuevo el comando e introduce un nombre alternativo como 'administrator'.")
+        sys.exit(1)
     else:
         UI.err(f"No se pudo crear el usuario administrador: {err_msg}")
         sys.exit(1)
@@ -637,13 +678,30 @@ def cmd_reset_admin_password(args: argparse.Namespace) -> None:
         UI.info("Asegúrate de iniciar el stack primero con: ./manage.py start")
         sys.exit(1)
 
-    default_user = getattr(args, "username", None) or "admin"
-    username = input(f" Nombre de usuario [{default_user}]: ").strip() or default_user
-    password = getpass.getpass(f" Nueva contraseña para '{username}': ")
+    default_user = getattr(args, "username", None) or "administrator"
+    while True:
+        raw_user = input(f" Nombre de usuario [{default_user}]: ").strip()
+        username = raw_user or default_user
+        if username.lower() in FORGEJO_RESERVED_USERNAMES:
+            UI.err(f"El nombre '{username}' es una ruta reservada de Forgejo y no puede existir como usuario.")
+            continue
+        break
 
-    if not password:
-        UI.err("La contraseña no puede estar vacía.")
-        sys.exit(1)
+    while True:
+        password = getpass.getpass(f" Nueva contraseña para '{username}': ")
+        if not password:
+            UI.err("La contraseña no puede estar vacía.")
+            continue
+        if len(password) < 8:
+            UI.warn("La contraseña tiene menos de 8 caracteres.")
+            confirm_short = input(" ¿Deseas usar esta contraseña corta de todas formas? [s/N]: ").strip().lower()
+            if confirm_short not in ("s", "si", "y", "yes"):
+                continue
+        password_confirm = getpass.getpass(" Confirma la nueva contraseña: ")
+        if password != password_confirm:
+            UI.err("Las contraseñas no coinciden. Inténtalo de nuevo.")
+            continue
+        break
 
     UI.info(f"Actualizando contraseña para '{username}'...")
     change_cmd = [
@@ -658,7 +716,12 @@ def cmd_reset_admin_password(args: argparse.Namespace) -> None:
         if res.stdout.strip():
             print(f"  {res.stdout.strip()}")
     else:
-        UI.err(f"No se pudo restablecer la contraseña: {(res.stderr + res.stdout).strip()}")
+        err_msg = (res.stderr + res.stdout).strip()
+        if "user does not exist" in err_msg.lower():
+            UI.err(f"El usuario '{username}' no existe en Forgejo.")
+            UI.info("Si deseas darlo de alta, utiliza: ./manage.py create-admin")
+        else:
+            UI.err(f"No se pudo restablecer la contraseña: {err_msg}")
         sys.exit(1)
 
 

@@ -121,7 +121,7 @@ This manual addresses the most common issues encountered when running **Forgejo*
 ## 4. Administrator Account Management & Recovery
 
 ### 4.1. Forgotten Administrator Password
-* **Symptom:** You cannot log in to Forgejo's web interface with your `admin` credentials.
+* **Symptom:** You cannot log in to Forgejo's web interface with your administrator account (e.g. `administrator`).
 * **Solution:**  
   Reset the password directly from the host without requiring web interface access:
   ```bash
@@ -130,6 +130,14 @@ This manual addresses the most common issues encountered when running **Forgejo*
   ./manage.py reset-admin-password administrator
   ```
   Enter the new password securely. The update takes effect immediately.
+
+### 4.2. Error: `CreateUser: name is reserved [name: admin]`
+* **Symptom:**  
+  Attempting to register the user `admin` fails with `Command error: CreateUser: name is reserved [name: admin]`.
+* **Root Cause:**  
+  In Forgejo and Gitea, `admin` is a hardcoded reserved keyword (`setting.ReservedUsernames`) because it conflicts with the web administration URL `/admin`. Forgejo does not allow accounts with reserved names (`admin`, `api`, `explore`, etc.).
+* **Solution:**  
+  Use an alternative username like `administrator`, `forgejo-admin`, or your personal username. `./manage.py create-admin` prevents this error and defaults to `administrator`.
 
 ---
 

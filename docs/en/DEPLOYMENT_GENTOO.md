@@ -135,7 +135,7 @@ Once the service is running:
    ```bash
    ./manage.py create-admin
    ```
-   Enter the desired username, email, and password.
+   Enter the desired username (e.g. `administrator` or `forgejo-admin`; note that `admin` is reserved by Forgejo), email, and password.
 
 2. **Password Recovery & Reset:**  
    If you ever lose or forget the administrator password:
